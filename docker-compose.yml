@@ -1,0 +1,23 @@
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: nginx-prod
+    ports:
+      - "8080:80"
+    volumes:
+      - ./active:/etc/nginx/conf.d:ro
+    depends_on: [main, service]
+
+  main:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./app/main:/usr/share/nginx/html:ro
+
+  service:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./app/service:/usr/share/nginx/html:ro
+
+networks:
+  default:
+    name: nginxnet

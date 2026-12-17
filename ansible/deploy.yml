@@ -1,0 +1,85 @@
+- name: Безопасное применение конфигурации Nginx
+  hosts: localhost
+  connection: local
+  vars_files:
+    - ../checks.yml
+  vars:
+    project: "{{ playbook_dir | dirname }}"
+    image: nginx:1.27-alpine
+    candidate: "{{ project }}/nginx/default.conf"
+    active: "{{ project }}/active/default.conf"
+    backup: "{{ project }}/backups/default-{{ ansible_facts.date_time.iso8601_basic_short }}.conf"
+    logfile: "{{ project }}/logs/deploy.log"
+    now: "{{ ansible_facts.date_time.iso8601 }}"
+
+  tasks:
+    - name: Сравнить новый конфиг с рабочим
+      command: diff -q {{ candidate }} {{ active }}
+      register: diff
+      changed_when: false
+      failed_when: diff.rc > 1
+
+    - name: Проверка синтаксиса
+      when: diff.rc == 1
+      block:
+        - name: nginx -t во временном контейнере
+          command: >
+            docker run --rm --network nginxnet
+            -v {{ candidate }}:/etc/nginx/conf.d/default.conf:ro
+            {{ image }} nginx -t
+          changed_when: false
+      rescue:
+        - name: Записать отказ в журнал
+          lineinfile:
+            path: "{{ logfile }}"
+            line: "{{ now }} REJECTED: ошибка синтаксиса, рабочий конфиг не изменён"
+            create: true
+        - name: Остановить выпуск
+          fail:
+            msg: "Конфиг не прошёл nginx -t и НЕ применён"
+
+    - name: Применение с возможностью отката
+      when: diff.rc == 1
+      block:
+        - name: Резервная копия рабочего конфига
+          copy:
+            src: "{{ active }}"
+            dest: "{{ backup }}"
+        - name: Установить новый конфиг
+          copy:
+            src: "{{ candidate }}"
+            dest: "{{ active }}"
+        - name: Перечитать конфиг без остановки Nginx
+          command: docker exec nginx-prod nginx -s reload
+        - name: Подождать применения
+          pause:
+            seconds: 2
+        - name: Проверить маршруты
+          uri:
+            url: "{{ item.url }}"
+            return_content: true
+          loop: "{{ checks }}"
+          register: result
+          until: result.status == 200 and item.expect in (result.content | default(''))
+          retries: 3
+          delay: 2
+        - name: Записать успех
+          lineinfile:
+            path: "{{ logfile }}"
+            line: "{{ now }} SUCCESS: конфиг применён, копия {{ backup | basename }}"
+            create: true
+      rescue:
+        - name: Вернуть предыдущий конфиг
+          copy:
+            src: "{{ backup }}"
+            dest: "{{ active }}"
+        - name: Перечитать конфиг после отката
+          command: docker exec nginx-prod nginx -s reload
+        - name: Записать откат
+          lineinfile:
+            path: "{{ logfile }}"
+            line: "{{ now }} ROLLBACK: проверка не пройдена, восстановлен {{ backup | basename }}"
+            create: true
+        - name: Сообщить об ошибке
+          fail:
+            msg: "Новый конфиг сломал маршрут. Выполнен откат"
