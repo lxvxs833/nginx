@@ -1,3 +1,5 @@
 checks:
   - url: http://localhost:8080/
     expect: MAIN APP
+  - url: http://localhost:8080/service/
+    expect: SERVICE APP
